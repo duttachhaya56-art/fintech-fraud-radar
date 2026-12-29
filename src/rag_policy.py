@@ -2,17 +2,15 @@ import os
 from pathlib import Path
 from groq import Groq
 
-
 DEFAULT_POLICY_PATH = Path(__file__).resolve().parent.parent / "docs" / "chargeback_policy.txt"
-FALLBACK_MODELS = [
+PREFERRED_MODELS = [
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
-    "qwen/qwen3-32b",
+    "gemma2-9b-it",
 ]
 
 
 def load_policy_chunks(policy_path: Path = DEFAULT_POLICY_PATH, chunk_size: int = 800) -> list[str]:
-    """Policy document ko read karke chhote chunks mein todta hai."""
     if not policy_path.exists():
         return []
     text = policy_path.read_text(encoding="utf-8", errors="ignore").strip()
@@ -35,7 +33,6 @@ def load_policy_chunks(policy_path: Path = DEFAULT_POLICY_PATH, chunk_size: int 
 
 
 def retrieve_relevant_chunks(query: str, chunks: list[str], top_k: int = 2) -> list[str]:
-    """Keyword overlap ke basis par sabse relevant policy chunks return karta hai."""
     if not chunks:
         return []
 
@@ -51,31 +48,60 @@ def retrieve_relevant_chunks(query: str, chunks: list[str], top_k: int = 2) -> l
     return matched or chunks[:top_k]
 
 
+def _get_live_models(client: Groq) -> list[str]:
+    try:
+        resp = client.models.list()
+        ids = [m.id for m in getattr(resp, "data", []) if getattr(m, "id", None)]
+        chat_models = [
+            m for m in ids
+            if not any(k in m.lower() for k in ("whisper", "embed", "guard", "tts", "orpheus"))
+        ]
+        ordered = [m for m in PREFERRED_MODELS if m in chat_models]
+        for m in chat_models:
+            if m not in ordered:
+                ordered.append(m)
+        return ordered[:5]
+    except Exception:
+        return PREFERRED_MODELS
+
+
+def _offline_guidance(question: str, relevant: list[str], note: str) -> str:
+    excerpt = "\n\n".join(relevant) if relevant else "Policy document chunk nahi mila."
+    return (
+        f"Offline Policy Guidance (Groq temporary fallback: {note})\n\n"
+        f"Relevant Policy Context:\n{excerpt}\n\n"
+        f"Question: {question}"
+    )
+
+
 def ask_policy(
     question: str,
     chunks: list[str] | None = None,
-    model: str = "llama-3.3-70b-versatile",
+    model: str | None = None,
 ) -> str:
-    """Policy context ke basis par Groq LLM se grounded answer nikalta hai."""
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
-        return "GROQ_API_KEY set nahi hai. Streamlit Secrets ya .env check karo."
+        return "GROQ_API_KEY missing hai. Streamlit Secrets check karo."
 
     policy_chunks = chunks if chunks is not None else load_policy_chunks()
     relevant = retrieve_relevant_chunks(question, policy_chunks, top_k=2)
-    context = "\n\n---\n\n".join(relevant) if relevant else "No policy document chunks found."
+    context = "\n\n---\n\n".join(relevant) if relevant else "No policy chunks available."
 
     client = Groq(api_key=api_key)
+    candidates: list[str] = []
+    if model and "qwen" not in model.lower():
+        candidates.append(model)
+    for m in _get_live_models(client):
+        if m not in candidates:
+            candidates.append(m)
 
     messages = [
         {
             "role": "system",
             "content": (
                 "You are a FinTech Chargeback Policy Assistant. "
-                "Answer strictly using the provided policy context. "
-                "Keep the response concise and structured. "
-                "If the answer is not in the policy, say: "
-                "'Policy document mein yeh data nahi mila.'"
+                "Answer strictly from the policy context in short bullet points. "
+                "If missing, say: 'Policy document mein yeh data nahi mila.'"
             ),
         },
         {
@@ -84,28 +110,20 @@ def ask_policy(
         },
     ]
 
-    models_to_try = [model] + [m for m in FALLBACK_MODELS if m != model]
-    last_error = ""
-
-    for current_model in models_to_try:
+    last_err = "No Groq model available"
+    for m in candidates:
         try:
-            response = client.chat.completions.create(
-                model=current_model,
+            res = client.chat.completions.create(
+                model=m,
                 temperature=0.1,
                 max_tokens=512,
                 messages=messages,
             )
-            return (response.choices[0].message.content or "").strip()
+            out = (res.choices[0].message.content or "").strip()
+            if out:
+                return out
         except Exception as exc:
-            last_error = str(exc)
-            lower = last_error.lower()
-            if (
-                "404" in lower
-                or "model_not_found" in lower
-                or "429" in lower
-                or "rate_limit" in lower
-            ):
-                continue
-            return f"RAG error: {last_error}"
+            last_err = str(exc)
+            continue
 
-    return f"RAG error: {last_error}"
+    return _offline_guidance(question, relevant, last_err)
