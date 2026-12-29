@@ -64,3 +64,5 @@ Local Setup & Run
 pip install -r requirements.txt
 python -m pytest -v
 streamlit run src/app.py
+
+https://fintech-fraud-radar-rcy6e4xvbsyrjzfvcxeyas.streamlit.app/
