@@ -1,0 +1,17 @@
+Chargeback & Fraud Risk Policy
+
+1. Chargeback Thresholds:
+- Low Risk: Chargeback rate < 0.75% of successful transactions.
+- Watchlist: Chargeback rate between 0.75% and 1.50%.
+- High Risk / Escalation: Chargeback rate > 1.50% or repeated fraud disputes in 30 days.
+
+2. Merchant Actions:
+- Watchlist: Trigger automated alert, audit recent high-value orders, and request merchant evidence.
+- High Risk: Temporarily hold payouts, apply velocity/amount limits, and assign manual risk review.
+
+3. Evidence & Representment:
+- Collect delivery proof, IP/device logs, AVS/3DS verification, and customer communication within SLA.
+- Auto-accept disputes where merchant logs are missing or amount mismatches clearly favor the cardholder.
+
+4. Repeat Fraud Users:
+- Flag accounts with multiple chargebacks across different merchants or device mismatches.
