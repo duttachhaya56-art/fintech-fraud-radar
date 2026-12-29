@@ -3,16 +3,16 @@
 Executive fraud monitoring and chargeback intelligence dashboard built for Risk Operations Analysts and Fraud Managers. Combines Supabase PostgreSQL SQL marts, deterministic merchant risk-tiering, Plotly visual analytics, Groq-powered RAG policy advisory, and automated `pytest` validation.
 
 ## Architecture
-
 ```mermaid
 flowchart LR
-    A[Synthetic / Payment Txns<br/>data_generator/generate_data.py] --> B[Supabase PostgreSQL<br/>sql_models/00_create_tables.sql]
-    B --> C[Staging & Marts<br/>stg_transactions.sql<br/>mart_merchant_fraud_summary.sql]
-    C --> D[SQLAlchemy Connector<br/>src/db_connector.py]
-    D --> E[Streamlit Risk Radar<br/>src/app.py + Plotly]
-    F[Policy Docs<br/>docs/chargeback_policy.txt] --> G[RAG Policy Copilot<br/>src/rag_policy.py + Groq API]
+    A[Synthetic Txns] --> B[Supabase PostgreSQL]
+    B --> C[SQL Staging and Marts]
+    C --> D[SQLAlchemy Connector]
+    D --> E[Streamlit Risk Radar]
+    F[Chargeback Policy Doc] --> G[Groq RAG Copilot]
     G --> E
-    E --> H[Pytest Suite<br/>tests/*.py]
+    E --> H[Pytest Suite]
+```
 
 Tech Stack
 Frontend & Visualization: Streamlit, Plotly
