@@ -4,6 +4,11 @@ from groq import Groq
 
 
 DEFAULT_POLICY_PATH = Path(__file__).resolve().parent.parent / "docs" / "chargeback_policy.txt"
+FALLBACK_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "qwen/qwen3-32b",
+]
 
 
 def load_policy_chunks(policy_path: Path = DEFAULT_POLICY_PATH, chunk_size: int = 800) -> list[str]:
@@ -49,7 +54,7 @@ def retrieve_relevant_chunks(query: str, chunks: list[str], top_k: int = 2) -> l
 def ask_policy(
     question: str,
     chunks: list[str] | None = None,
-    model: str = "llama-3.1-8b-instant",
+    model: str = "llama-3.3-70b-versatile",
 ) -> str:
     """Policy context ke basis par Groq LLM se grounded answer nikalta hai."""
     api_key = os.getenv("GROQ_API_KEY")
@@ -79,19 +84,28 @@ def ask_policy(
         },
     ]
 
-    try:
-        response = client.chat.completions.create(
-            model=model,
-            temperature=0.1,
-            max_tokens=512,
-            messages=messages,
-        )
-        return (response.choices[0].message.content or "").strip()
-    except Exception as exc:
-        err_text = str(exc)
-        if "429" in err_text or "rate_limit" in err_text.lower():
-            return (
-                "Groq rate limit hit ho gayi hai (429). "
-                "1 minute ruk kar dobara try karo ya max_tokens aur kam karo."
+    models_to_try = [model] + [m for m in FALLBACK_MODELS if m != model]
+    last_error = ""
+
+    for current_model in models_to_try:
+        try:
+            response = client.chat.completions.create(
+                model=current_model,
+                temperature=0.1,
+                max_tokens=512,
+                messages=messages,
             )
-        return f"RAG error: {err_text}"
+            return (response.choices[0].message.content or "").strip()
+        except Exception as exc:
+            last_error = str(exc)
+            lower = last_error.lower()
+            if (
+                "404" in lower
+                or "model_not_found" in lower
+                or "429" in lower
+                or "rate_limit" in lower
+            ):
+                continue
+            return f"RAG error: {last_error}"
+
+    return f"RAG error: {last_error}"
