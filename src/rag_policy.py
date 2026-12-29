@@ -1,74 +1,97 @@
 import os
 from pathlib import Path
-from dotenv import load_dotenv
 from groq import Groq
 
-load_dotenv()
 
-POLICY_PATH = Path(__file__).resolve().parent.parent / "docs" / "chargeback_policy.txt"
+DEFAULT_POLICY_PATH = Path(__file__).resolve().parent.parent / "docs" / "chargeback_policy.txt"
 
 
-def load_policy_chunks(chunk_size: int = 500, overlap: int = 80) -> list[str]:
-    """docs/chargeback_policy.txt ko load karke overlapping chunks banata hai."""
-    text = POLICY_PATH.read_text(encoding="utf-8").strip()
+def load_policy_chunks(policy_path: Path = DEFAULT_POLICY_PATH, chunk_size: int = 800) -> list[str]:
+    """Policy document ko read karke chhote chunks mein todta hai."""
+    if not policy_path.exists():
+        return []
+    text = policy_path.read_text(encoding="utf-8", errors="ignore").strip()
     if not text:
-        raise ValueError(f"Policy file khaali hai: {POLICY_PATH}")
+        return []
 
-    chunks = []
-    start = 0
-    while start < len(text):
-        end = start + chunk_size
-        chunks.append(text[start:end].strip())
-        start += chunk_size - overlap
+    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+    chunks: list[str] = []
+    current = ""
+    for para in paragraphs:
+        if len(current) + len(para) + 2 <= chunk_size:
+            current = f"{current}\n\n{para}" if current else para
+        else:
+            if current:
+                chunks.append(current)
+            current = para
+    if current:
+        chunks.append(current)
     return chunks
 
 
-def retrieve_relevant_chunks(query: str, chunks: list[str], top_k: int = 3) -> list[str]:
-    """Simple keyword overlap se top_k relevant policy chunks nikalta hai."""
-    query_words = set(query.lower().split())
-    scored = []
+def retrieve_relevant_chunks(query: str, chunks: list[str], top_k: int = 2) -> list[str]:
+    """Keyword overlap ke basis par sabse relevant policy chunks return karta hai."""
+    if not chunks:
+        return []
+
+    query_terms = {w.lower().strip(".,?!:;()[]{}\"'") for w in query.split() if len(w) > 2}
+    scored: list[tuple[int, str]] = []
     for chunk in chunks:
-        chunk_words = set(chunk.lower().split())
-        score = len(query_words & chunk_words)
+        chunk_lower = chunk.lower()
+        score = sum(1 for term in query_terms if term in chunk_lower)
         scored.append((score, chunk))
 
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [chunk for score, chunk in scored[:top_k] if score > 0] or chunks[:top_k]
+    matched = [chunk for score, chunk in scored[:top_k] if score > 0]
+    return matched or chunks[:top_k]
 
 
-def ask_policy(question: str, model: str = "qwen/qwen3.8-27b") -> str:
+def ask_policy(
+    question: str,
+    chunks: list[str] | None = None,
+    model: str = "llama-3.1-8b-instant",
+) -> str:
     """Policy context ke basis par Groq LLM se grounded answer nikalta hai."""
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
-        raise ValueError("GROQ_API_KEY .env file mein missing hai.")
+        return "GROQ_API_KEY set nahi hai. Streamlit Secrets ya .env check karo."
 
-    chunks = load_policy_chunks()
-    relevant = retrieve_relevant_chunks(question, chunks)
-    context = "\n\n---\n\n".join(relevant)
+    policy_chunks = chunks if chunks is not None else load_policy_chunks()
+    relevant = retrieve_relevant_chunks(question, policy_chunks, top_k=2)
+    context = "\n\n---\n\n".join(relevant) if relevant else "No policy document chunks found."
 
     client = Groq(api_key=api_key)
-    response = client.chat.completions.create(
-        model=model,
-        temperature=0.1,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "You are a FinTech Chargeback Policy Assistant. "
-                    "Answer strictly using the provided policy context. "
-                    "If the answer is not in the policy, say: 'Policy document mein yeh detail nahi mili.'"
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Policy Context:\n{context}\n\nQuestion:\n{question}",
-            },
-        ],
-    )
-    return response.choices[0].message.content
 
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a FinTech Chargeback Policy Assistant. "
+                "Answer strictly using the provided policy context. "
+                "Keep the response concise and structured. "
+                "If the answer is not in the policy, say: "
+                "'Policy document mein yeh data nahi mila.'"
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Policy Context:\n{context}\n\nQuestion:\n{question}",
+        },
+    ]
 
-if __name__ == "__main__":
-    sample_q = "High chargeback rate wale merchant par kya action lena chahiye?"
-    print("Q:", sample_q)
-    print("\nA:", ask_policy(sample_q))
+    try:
+        response = client.chat.completions.create(
+            model=model,
+            temperature=0.1,
+            max_tokens=512,
+            messages=messages,
+        )
+        return (response.choices[0].message.content or "").strip()
+    except Exception as exc:
+        err_text = str(exc)
+        if "429" in err_text or "rate_limit" in err_text.lower():
+            return (
+                "Groq rate limit hit ho gayi hai (429). "
+                "1 minute ruk kar dobara try karo ya max_tokens aur kam karo."
+            )
+        return f"RAG error: {err_text}"
